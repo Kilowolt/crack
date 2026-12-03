@@ -330,7 +330,7 @@ export function CameraInspector() {
         return true;
       });
 
-      // Draw lower-severity boxes first, highest collapse-warning boxes on top so critical warnings stand out
+      // Draw secondary / lower-severity boxes first, primary MAIN crack and selected box on top
       const sortedFindings = [...mappedFindings].sort((a, b) => {
         const typeA = resolveCrackType(a.crackType, a.category, a.defectType);
         const typeB = resolveCrackType(b.crackType, b.category, b.defectType);
@@ -338,6 +338,8 @@ export function CameraInspector() {
         const lvlB = resolveCollapseWarningLevel(b.collapseWarningLevel, b.severity, typeB);
         if (selectedFindingId === a.id) return 1;
         if (selectedFindingId === b.id) return -1;
+        if (a.isPrimary && !b.isPrimary) return 1;
+        if (!a.isPrimary && b.isPrimary) return -1;
         return lvlA - lvlB;
       });
 
@@ -377,11 +379,13 @@ export function CameraInspector() {
         ctx.fillRect(x, y, boxW, boxH);
 
         // Outer high-contrast halo for dark severe colors on dark concrete
+        const isPrimaryBox = Boolean(finding.isPrimary) && crackType !== 'intact_concrete';
         const strokeWidth =
-          (isSelected ? baseLineWidth * 1.45 : baseLineWidth) * palette.strokeWeightMultiplier;
+          (isSelected ? baseLineWidth * 1.45 : isPrimaryBox ? baseLineWidth * 1.25 : baseLineWidth) *
+          palette.strokeWeightMultiplier;
 
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-        ctx.lineWidth = strokeWidth + Math.max(2, Math.round(2 * scaleFactor));
+        ctx.strokeStyle = isPrimaryBox ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.55)';
+        ctx.lineWidth = strokeWidth + Math.max(2, Math.round((isPrimaryBox ? 3 : 2) * scaleFactor));
         ctx.setLineDash(typeDef.dashed ? [9 * scaleFactor, 6 * scaleFactor] : []);
         ctx.strokeRect(x, y, boxW, boxH);
 
@@ -391,7 +395,7 @@ export function CameraInspector() {
         ctx.strokeRect(x, y, boxW, boxH);
 
         // Subtle 3D depth-offset back edge for strong structural/spalling boxes to visually separate overlapping types
-        if (crackType !== 'intact_concrete' && warningLevel >= 0.45) {
+        if (crackType !== 'intact_concrete' && (isPrimaryBox || warningLevel >= 0.45)) {
           const depthOffset = Math.max(5, Math.min(14 * scaleFactor, boxW * 0.06, boxH * 0.06));
           const bx = x + depthOffset;
           const by = y - depthOffset;
@@ -437,10 +441,11 @@ export function CameraInspector() {
         ctx.lineTo(x + boxW, y + boxH - bLen);
         ctx.stroke();
 
-        // Non-overlapping label tag with crack-type symbol, ID, name, and warning percentage
+        // Non-overlapping label tag with MAIN prefix for the primary crack, crack-type symbol, ID, name, and warning percentage
         const severitySuffix =
           crackType === 'intact_concrete' ? '' : ` · ${palette.levelPercent}%`;
-        const label = `${typeDef.markerSymbol} ${finding.id} · ${typeDef.shortName}${severitySuffix}`;
+        const primaryPrefix = isPrimaryBox ? 'MAIN · ' : '';
+        const label = `${primaryPrefix}${typeDef.markerSymbol} ${finding.id} · ${typeDef.shortName}${severitySuffix}`;
         ctx.font = `700 ${fontSize}px "IBM Plex Mono", monospace`;
         const textW = ctx.measureText(label).width;
         const padX = Math.round(9 * scaleFactor);
@@ -1022,7 +1027,23 @@ export function CameraInspector() {
                 <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
                 <span>{analysisError}</span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {capturedDataUrl && (
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() =>
+                      void runAnalysisOnDataUrl(
+                        capturedDataUrl,
+                        capturedDataUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#081120] bg-white hover:bg-slate-100 rounded-lg whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry Analysis
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -1034,7 +1055,7 @@ export function CameraInspector() {
                 <button
                   type="button"
                   onClick={handleResumeLiveCamera}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#081120] bg-white hover:bg-slate-100 rounded-lg whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-lg whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   Back to Camera
@@ -1176,6 +1197,70 @@ export function CameraInspector() {
               <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-3.5 space-y-3.5 text-xs select-text">
                 {activeBottomTab === 'advice' ? (
                   <>
+                    {/* Highlighted Main Crack Strip (Click to isolate main crack box on canvas) */}
+                    {analysis.findings[0] &&
+                      resolveCrackType(
+                        analysis.findings[0].crackType,
+                        analysis.findings[0].category,
+                        analysis.findings[0].defectType
+                      ) !== 'intact_concrete' &&
+                      resolveCrackType(
+                        analysis.findings[0].crackType,
+                        analysis.findings[0].category,
+                        analysis.findings[0].defectType
+                      ) !== 'inconclusive' && (() => {
+                        const mainFinding = analysis.findings[0];
+                        const mainType = resolveCrackType(
+                          mainFinding.crackType,
+                          mainFinding.category,
+                          mainFinding.defectType
+                        );
+                        const mainDef = CRACK_TYPE_DEFINITIONS[mainType];
+                        const mainLevel = resolveCollapseWarningLevel(
+                          mainFinding.collapseWarningLevel,
+                          mainFinding.severity,
+                          mainType
+                        );
+                        const mainPalette = getCrackColorPalette(mainType, mainLevel);
+                        const isMainSelected = selectedFindingId === mainFinding.id;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedFindingId(isMainSelected ? null : mainFinding.id)
+                            }
+                            className={`w-full text-left rounded-xl p-3 border transition-colors flex flex-wrap items-center justify-between gap-2 ${
+                              isMainSelected
+                                ? 'bg-white/12 border-white/60'
+                                : 'bg-white/[0.05] border-white/15 hover:bg-white/[0.09]'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="px-2 py-0.5 rounded bg-white text-[#081120] font-mono text-[10px] font-bold uppercase tracking-wider shrink-0">
+                                Main Crack
+                              </span>
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-bold border shrink-0"
+                                style={{
+                                  backgroundColor: mainPalette.tagBg,
+                                  color: mainPalette.tagText,
+                                  borderColor: mainPalette.tagBorder,
+                                }}
+                              >
+                                {mainDef.markerSymbol} {mainFinding.id} · {mainDef.shortName} ·{' '}
+                                {mainPalette.levelPercent}%
+                              </span>
+                              <span className="font-semibold text-white truncate">
+                                {mainFinding.defectType}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-slate-300 shrink-0">
+                              {isMainSelected ? 'Showing main box' : 'Click to focus box'}
+                            </span>
+                          </button>
+                        );
+                      })()}
+
                     {/* Primary Advice Summary Callout */}
                     <div className="bg-[#11223D] border border-white/15 rounded-xl p-3.5 space-y-1.5">
                       <div className="flex items-center gap-2 text-white font-semibold">
@@ -1320,6 +1405,11 @@ export function CameraInspector() {
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
+                              {finding.isPrimary && crackType !== 'intact_concrete' && (
+                                <span className="px-1.5 py-0.5 rounded bg-white text-[#081120] font-mono text-[10px] font-bold uppercase tracking-wider">
+                                  Main Crack
+                                </span>
+                              )}
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-bold border"
                                 style={{

@@ -35,6 +35,7 @@ export type ImageQualityAssessment = 'clear' | 'partially_obscured' | 'insuffici
 export interface InspectionFinding {
   id: string;
   defectType: string;
+  isPrimary?: boolean;
   crackType?: CrackType;
   category: FindingCategory;
   description: string;

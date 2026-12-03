@@ -16,8 +16,27 @@ import type {
   StructuralAnalysisResult,
 } from '../src/types/inspection.ts';
 
-const MODEL_NAME = 'gemini-4-hydrogen';
-const FALLBACK_MODEL_NAME = 'gemini-3.1-flash-lite';
+const MODEL_NAME = 'gemini-3.1-flash-lite';
+const FALLBACK_MODEL_NAME = 'gemini-4-hydrogen';
+
+// Tracks models that returned 429 RESOURCE_EXHAUSTED so we skip them during cooldown
+const modelQuotaCooldownUntil = new Map<string, number>();
+
+function isModelInQuotaCooldown(model: string): boolean {
+  const until = modelQuotaCooldownUntil.get(model);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    modelQuotaCooldownUntil.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function markModelQuotaExhausted(model: string, errorMessage: string): void {
+  const isDailyLimit = /per day|PerDay|daily/i.test(errorMessage);
+  const cooldownMs = isDailyLimit ? 60 * 60 * 1000 : 2 * 60 * 1000;
+  modelQuotaCooldownUntil.set(model, Date.now() + cooldownMs);
+}
 
 const SAFETY_LIMITATION_BASELINE =
   'A photograph alone cannot establish structural safety, internal reinforcement condition, or load-bearing capacity. A qualified licensed structural engineer must perform an on-site evaluation.';
@@ -34,6 +53,7 @@ const SolutionUrgencyEnum = z.enum(['immediate', 'short_term', 'routine']);
 
 const RawFindingSchema = z.object({
   defectType: z.string().trim().min(1).max(140),
+  isPrimary: z.boolean().optional(),
   crackType: CrackTypeEnum,
   category: z.enum([
     'surface_damage',
@@ -171,10 +191,16 @@ You must classify every detected region into one of these 4 primary concrete con
    - Common visual signs: Smooth uniform concrete walls, decks, piers, girders, or soffits; clean formwork panel lines, tie-rod holes, and straight intentional construction/expansion joints; minor superficial weathering or water shadows without cracks, spalling, or rust staining.
    - collapseWarningLevel stays very low (0.02–0.12).
 
-MULTI-TYPE SEPARATION RULE (CRITICAL):
-- Multiple crack types frequently appear in the SAME photograph (for example: a spalled patch with exposed rebar next to diagonal structural cracking, or concrete spalling surrounded by surface/map cracking and efflorescence, or a structural crack alongside intact concrete).
-- Whenever MORE THAN ONE crack type is visible in the image, you MUST create SEPARATE findings with SEPARATE, tight, distinct boundingBox coordinates [ymin, xmin, ymax, xmax] for each distinct crack type and distinct damaged zone so the color-coded boundary boxes cleanly separate one crack type from another!
-- Do NOT lump two different crack types into one giant bounding box when they occupy distinguishable regions of the frame.
+MAIN CRACK FIRST RULE (HIGHEST PRIORITY — NEVER SKIP THE MAIN CRACK):
+- Before looking for small secondary defects, scan the ENTIRE photograph to locate the single MOST PROMINENT, WIDEST, LONGEST, or MOST STRUCTURALLY SIGNIFICANT crack or damaged region (the MAIN CRACK / primary defect).
+- You MUST report this main crack FIRST as findings[0] with "isPrimary": true.
+- The main crack's boundingBox [ymin, xmin, ymax, xmax] MUST tightly enclose the ENTIRE visible path of that main crack from its start point to its end point (for example, if a major crack runs diagonally or vertically across most of the wall or beam, the box must cover the full crack trajectory — NEVER box only a small corner or fragment of it, and NEVER ignore the obvious main crack to only label minor background cracks, small stains, or secondary edge marks!).
+- If the image is clear and intact ("GREEN" / intact_concrete), mark the main visible concrete surface with "isPrimary": true.
+
+MULTI-TYPE SEPARATION RULE (SECOND PASS — AFTER THE MAIN CRACK):
+- Multiple crack types frequently appear in the SAME photograph (for example: a wide structural main crack alongside nearby spalling with exposed rebar, or concrete spalling surrounded by surface/map cracking and efflorescence).
+- AFTER you have completely boxed the MAIN CRACK ("isPrimary": true), scan for any OTHER clearly distinct crack types or separate damaged zones and add them as separate findings with "isPrimary": false and their own tight, distinct boundingBox coordinates [ymin, xmin, ymax, xmax].
+- Never omit the main crack when adding secondary crack types, and do not clutter the image with tiny irrelevant spots or shadows that distract from the main crack.
 
 COLLAPSE-WARNING SEVERITY SCORE (collapseWarningLevel: 0.00 to 1.00):
 - This score controls how DARK the crack type's assigned color becomes on screen (light = early/mild, dark = strong visible signs of possible collapse/structural distress).
@@ -282,7 +308,11 @@ const RESPONSE_SCHEMA = {
         properties: {
           defectType: {
             type: Type.STRING,
-            description: 'Specific observed defect name (e.g., Diagonal Shear Crack, Deep Spalling with Exposed Rebar, Polygonal Map Cracking, Intact Concrete Deck).',
+            description: 'Specific observed defect name (e.g., Main Diagonal Shear Crack, Deep Spalling with Exposed Rebar, Polygonal Map Cracking, Intact Concrete Deck).',
+          },
+          isPrimary: {
+            type: Type.BOOLEAN,
+            description: 'True ONLY for the single most prominent MAIN crack or primary damaged zone in the image (must be findings[0]). False for secondary/other defects.',
           },
           crackType: {
             type: Type.STRING,
@@ -349,6 +379,7 @@ const RESPONSE_SCHEMA = {
         },
         required: [
           'defectType',
+          'isPrimary',
           'crackType',
           'category',
           'description',
@@ -407,14 +438,21 @@ export async function analyzeStructureImage(
     contextLines.push(`Inspector field notes: ${input.userNotes}`);
   }
   contextLines.push(
-    'Carefully check whether MULTIPLE crack types appear together in this photograph. If so, return SEPARATE findings with SEPARATE tight boundingBox coordinates to isolate each crack type. Rate each finding\'s collapseWarningLevel (0.0 to 1.0) strictly from visible distress signs, and provide practical engineering advice and suggested solutions. If the image is too blurry, dark, obscured, or non-structural, classify as GRAY with localizationReliable = false and omit boundingBox.'
+    'STEP 1 (MANDATORY): First identify the single MAIN / MOST PROMINENT crack or primary damage in this image, set isPrimary = true, and give it a boundingBox covering the FULL visible extent of that main crack. Never overlook the main crack while focusing on minor spots. STEP 2: After capturing the main crack completely, identify any OTHER distinct crack types in the same image as separate findings (isPrimary = false) with separate tight boundingBox coordinates. Rate each finding\'s collapseWarningLevel (0.0 to 1.0) strictly from visible distress signs, and provide practical engineering advice and suggested solutions. If the image is too blurry, dark, obscured, or non-structural, classify as GRAY with localizationReliable = false and omit boundingBox.'
   );
 
   let lastError: unknown;
-  const modelSequence = [MODEL_NAME, FALLBACK_MODEL_NAME, MODEL_NAME];
+  let primaryTransientError: unknown = null;
+  const candidateSequence = [MODEL_NAME, MODEL_NAME, MODEL_NAME, FALLBACK_MODEL_NAME].filter(
+    (model) => !isModelInQuotaCooldown(model)
+  );
+  const modelSequence = candidateSequence.length > 0 ? candidateSequence : [MODEL_NAME];
 
   for (let attempt = 1; attempt <= modelSequence.length; attempt++) {
     const activeModel = modelSequence[attempt - 1];
+    if (isModelInQuotaCooldown(activeModel)) {
+      continue;
+    }
     try {
       const response = await ai.models.generateContent({
         model: activeModel,
@@ -466,7 +504,7 @@ export async function analyzeStructureImage(
         localizationReliable = false;
       }
 
-      const normalizedFindings: InspectionFinding[] = validated.findings.map((finding, index) => {
+      const rawNormalizedFindings: InspectionFinding[] = validated.findings.map((finding, index) => {
         const crackType: CrackType =
           classification === 'GRAY' ? 'inconclusive' : (finding.crackType as CrackType);
         const sanitizedColor = sanitizeOverlayColor(
@@ -489,6 +527,7 @@ export async function analyzeStructureImage(
         return {
           id: `F${index + 1}`,
           defectType: finding.defectType,
+          isPrimary: Boolean(finding.isPrimary),
           crackType,
           category: finding.category as FindingCategory,
           description: finding.description,
@@ -505,6 +544,49 @@ export async function analyzeStructureImage(
           ...(validBox ? { boundingBox: validBox } : {}),
         };
       });
+
+      // Guarantee exactly one primary main crack/defect ordered first as F1
+      let primaryIndex = rawNormalizedFindings.findIndex(
+        (f) => f.isPrimary && f.crackType !== 'intact_concrete' && f.crackType !== 'inconclusive'
+      );
+      if (primaryIndex === -1) {
+        primaryIndex = rawNormalizedFindings.findIndex((f) => f.isPrimary);
+      }
+      if (primaryIndex === -1 && rawNormalizedFindings.length > 0) {
+        let bestIdx = 0;
+        let bestScore = -1;
+        rawNormalizedFindings.forEach((f, idx) => {
+          const isDamage = f.crackType !== 'intact_concrete' && f.crackType !== 'inconclusive';
+          const boxArea = f.boundingBox
+            ? ((f.boundingBox[2] - f.boundingBox[0]) * (f.boundingBox[3] - f.boundingBox[1])) /
+              1_000_000
+            : 0;
+          const score =
+            (isDamage ? 2 : 0) +
+            (f.collapseWarningLevel ?? 0) * 1.5 +
+            Math.min(0.5, boxArea) +
+            (f.boundingBox ? 0.35 : 0);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+          }
+        });
+        primaryIndex = bestIdx;
+      }
+
+      const orderedFindings =
+        primaryIndex > 0
+          ? [
+              rawNormalizedFindings[primaryIndex],
+              ...rawNormalizedFindings.filter((_, idx) => idx !== primaryIndex),
+            ]
+          : rawNormalizedFindings;
+
+      const normalizedFindings: InspectionFinding[] = orderedFindings.map((finding, index) => ({
+        ...finding,
+        id: `F${index + 1}`,
+        isPrimary: index === 0 && classification !== 'GRAY',
+      }));
 
       const hasAnyValidBox = normalizedFindings.some((f) => Boolean(f.boundingBox));
       if (!hasAnyValidBox) {
@@ -550,16 +632,30 @@ export async function analyzeStructureImage(
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
+      const isQuotaError = msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
+      if (isQuotaError) {
+        markModelQuotaExhausted(activeModel, msg);
+      } else if (activeModel === MODEL_NAME) {
+        primaryTransientError = err;
+      }
+
       const isAuthOrBadRequest =
         msg.includes('API_KEY') ||
         msg.includes('PERMISSION_DENIED') ||
         msg.includes('403') ||
         msg.includes('400');
 
-      if (isAuthOrBadRequest || attempt === modelSequence.length) {
+      const hasRemainingAvailableModel = modelSequence
+        .slice(attempt)
+        .some((model) => !isModelInQuotaCooldown(model));
+
+      if (isAuthOrBadRequest || !hasRemainingAvailableModel) {
+        if (isQuotaError && activeModel === FALLBACK_MODEL_NAME && primaryTransientError) {
+          throw primaryTransientError;
+        }
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
+      await new Promise((resolve) => setTimeout(resolve, isQuotaError ? 250 : 1000 * attempt));
     }
   }
 
