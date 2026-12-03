@@ -1,0 +1,278 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (synchronized verbatim with firebase-blueprint.json) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.photoURL is string
+        && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= maxItems
+        && listVal[0] is string
+        && listVal[0].size() >= 1
+        && listVal[0].size() <= 350;
+    }
+
+    function isValidFindingsList(findingsVal) {
+      return findingsVal is list
+        && findingsVal.size() <= 20
+        && (
+          findingsVal.size() == 0
+          || (
+            findingsVal[0] is map
+            && findingsVal[0].keys().hasAll([
+              'id',
+              'defectType',
+              'category',
+              'description',
+              'severity',
+              'overlayColor',
+              'location',
+              'confidence',
+              'recommendedAction'
+            ])
+            && findingsVal[0].keys().hasOnly([
+              'id',
+              'defectType',
+              'category',
+              'description',
+              'severity',
+              'overlayColor',
+              'location',
+              'confidence',
+              'recommendedAction',
+              'boundingBox'
+            ])
+            && findingsVal[0].defectType is string
+            && findingsVal[0].defectType.size() <= 140
+            && findingsVal[0].description is string
+            && findingsVal[0].description.size() <= 600
+          )
+        );
+    }
+
+    function isValidInspection(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userDisplayName',
+          'imageFileName',
+          'imageMimeType',
+          'imageWidth',
+          'imageHeight',
+          'imageThumbnail',
+          'structureType',
+          'classification',
+          'overallAssessment',
+          'imageQualityAssessment',
+          'localizationReliable',
+          'localizationNote',
+          'findingsCount',
+          'suspectedDamageCount',
+          'findings',
+          'recommendedNextSteps',
+          'limitations',
+          'userNotes',
+          'status',
+          'analyzedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'userDisplayName',
+          'imageFileName',
+          'imageMimeType',
+          'imageWidth',
+          'imageHeight',
+          'imageThumbnail',
+          'structureType',
+          'classification',
+          'overallAssessment',
+          'imageQualityAssessment',
+          'localizationReliable',
+          'localizationNote',
+          'findingsCount',
+          'suspectedDamageCount',
+          'findings',
+          'recommendedNextSteps',
+          'limitations',
+          'userNotes',
+          'status',
+          'analyzedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && data.userId == request.auth.uid
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userDisplayName is string
+        && data.userDisplayName.size() >= 1
+        && data.userDisplayName.size() <= 120
+        && data.imageFileName is string
+        && data.imageFileName.size() >= 1
+        && data.imageFileName.size() <= 200
+        && data.imageMimeType is string
+        && data.imageMimeType.size() <= 30
+        && data.imageMimeType in ['image/jpeg', 'image/png']
+        && data.imageWidth is int
+        && data.imageWidth >= 1
+        && data.imageWidth <= 20000
+        && data.imageHeight is int
+        && data.imageHeight >= 1
+        && data.imageHeight <= 20000
+        && data.imageThumbnail is string
+        && data.imageThumbnail.size() >= 22
+        && data.imageThumbnail.size() <= 140000
+        && data.structureType is string
+        && data.structureType.size() >= 1
+        && data.structureType.size() <= 160
+        && data.classification is string
+        && data.classification in ['RED', 'YELLOW', 'GREEN', 'GRAY']
+        && data.overallAssessment is string
+        && data.overallAssessment.size() >= 1
+        && data.overallAssessment.size() <= 2000
+        && data.imageQualityAssessment is string
+        && data.imageQualityAssessment in ['clear', 'partially_obscured', 'insufficient']
+        && data.localizationReliable is bool
+        && data.localizationNote is string
+        && data.localizationNote.size() >= 1
+        && data.localizationNote.size() <= 600
+        && data.findingsCount is int
+        && data.findingsCount >= 0
+        && data.findingsCount <= 20
+        && data.suspectedDamageCount is int
+        && data.suspectedDamageCount >= 0
+        && data.suspectedDamageCount <= 20
+        && isValidFindingsList(data.findings)
+        && isValidStringList(data.recommendedNextSteps, 12)
+        && isValidStringList(data.limitations, 12)
+        && data.userNotes is string
+        && data.userNotes.size() <= 600
+        && data.status is string
+        && data.status in ['completed', 'archived']
+        && data.analyzedAt is string
+        && data.analyzedAt.size() >= 10
+        && data.analyzedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated, Owner-Only) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /inspections/{inspectionId} ---
+    match /inspections/{inspectionId} {
+      allow get: if isSignedIn()
+        && isValidId(inspectionId)
+        && existing().userId == request.auth.uid;
+
+      // Pillar 8: Secure List Queries (enforces resource.data ownership without get()/exists())
+      allow list: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerified()
+        && isValidId(inspectionId)
+        && isValidInspection(incoming())
+        && incoming().status == 'completed'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Action-Based Updates with Validation Blueprint first & Terminal State Lock
+      allow update: if isVerified()
+        && isValidId(inspectionId)
+        && isValidInspection(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status != 'archived'
+        && (
+          // Action 1: Update inspector field notes
+          (incoming().diff(existing()).affectedKeys().hasOnly(['userNotes', 'updatedAt']))
+          ||
+          // Action 2: Archive inspection report (terminal transition)
+          (incoming().status == 'archived'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(inspectionId)
+        && existing().userId == request.auth.uid;
+    }
+  }
+}

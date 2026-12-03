@@ -1,0 +1,6 @@
+{
+  "name": "Structural AI Inspector",
+  "description": "AI-powered preliminary structural visual inspection platform using Gemini vision analysis, color-coded damage overlays, and Firebase inspection history.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
