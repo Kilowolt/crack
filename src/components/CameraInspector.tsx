@@ -512,20 +512,39 @@ export function CameraInspector() {
     try {
       const response = await fetch('/api/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,
         }),
       });
 
-      const data = (await response.json()) as {
-        analysis?: StructuralAnalysisResult;
-        error?: string;
-      };
+      const rawText = await response.text();
+      let data: { analysis?: StructuralAnalysisResult; error?: string } | null = null;
+      try {
+        data = JSON.parse(rawText) as {
+          analysis?: StructuralAnalysisResult;
+          error?: string;
+        };
+      } catch {
+        const looksLikeHtml = /^\s*<(!doctype|html)/i.test(rawText);
+        if (looksLikeHtml) {
+          throw new Error(
+            response.status === 502 || response.status === 503 || response.status === 504
+              ? 'The inspection server is momentarily busy or timed out. Please tap Retry Analysis in a few seconds.'
+              : `The inspection API returned an HTML page instead of JSON (HTTP ${response.status}). Please refresh or tap Retry Analysis.`
+          );
+        }
+        throw new Error(
+          `Unexpected response from inspection server (HTTP ${response.status}). Please tap Retry Analysis.`
+        );
+      }
 
-      if (!response.ok || !data.analysis) {
-        throw new Error(data.error || `Server returned HTTP ${response.status}`);
+      if (!response.ok || !data?.analysis) {
+        throw new Error(data?.error || `Server returned HTTP ${response.status}`);
       }
 
       setAnalysis(data.analysis);
@@ -544,7 +563,7 @@ export function CameraInspector() {
 
     const rawW = video.videoWidth || 1280;
     const rawH = video.videoHeight || 720;
-    const scale = Math.min(1, 1600 / Math.max(rawW, rawH));
+    const scale = Math.min(1, 1280 / Math.max(rawW, rawH));
     const width = Math.max(1, Math.round(rawW * scale));
     const height = Math.max(1, Math.round(rawH * scale));
 
@@ -555,7 +574,7 @@ export function CameraInspector() {
     if (!ctx) return;
 
     ctx.drawImage(video, 0, 0, width, height);
-    const dataUrl = captureCanvas.toDataURL('image/jpeg', 0.88);
+    const dataUrl = captureCanvas.toDataURL('image/jpeg', 0.84);
     await runAnalysisOnDataUrl(dataUrl, 'image/jpeg');
   };
 
@@ -576,7 +595,7 @@ export function CameraInspector() {
 
       const img = new Image();
       img.onload = () => {
-        const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+        const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
         const width = Math.max(1, Math.round(img.naturalWidth * scale));
         const height = Math.max(1, Math.round(img.naturalHeight * scale));
         const c = document.createElement('canvas');
@@ -585,7 +604,7 @@ export function CameraInspector() {
         const ctx = c.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, width, height);
-        const normalizedUrl = c.toDataURL('image/jpeg', 0.88);
+        const normalizedUrl = c.toDataURL('image/jpeg', 0.84);
         void runAnalysisOnDataUrl(normalizedUrl, 'image/jpeg');
       };
       img.src = rawDataUrl;

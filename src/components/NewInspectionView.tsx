@@ -122,7 +122,10 @@ export function NewInspectionView({
     try {
       const response = await fetch('/api/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
         body: JSON.stringify({
           imageBase64: preparedImage.analysisBase64,
           mimeType: preparedImage.mimeType,
@@ -131,13 +134,24 @@ export function NewInspectionView({
         }),
       });
 
-      const data = (await response.json()) as {
-        analysis?: StructuralAnalysisResult;
-        error?: string;
-      };
+      const rawText = await response.text();
+      let data: { analysis?: StructuralAnalysisResult; error?: string } | null = null;
+      try {
+        data = JSON.parse(rawText) as {
+          analysis?: StructuralAnalysisResult;
+          error?: string;
+        };
+      } catch {
+        const looksLikeHtml = /^\s*<(!doctype|html)/i.test(rawText);
+        throw new Error(
+          looksLikeHtml
+            ? 'The inspection server is momentarily busy or timed out. Please retry in a few seconds.'
+            : `Unexpected response from inspection server (HTTP ${response.status}).`
+        );
+      }
 
-      if (!response.ok || !data.analysis) {
-        throw new Error(data.error || `Server returned HTTP ${response.status}`);
+      if (!response.ok || !data?.analysis) {
+        throw new Error(data?.error || `Server returned HTTP ${response.status}`);
       }
 
       await onAnalysisComplete(data.analysis, preparedImage, userNotes);

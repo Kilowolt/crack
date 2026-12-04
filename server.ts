@@ -68,7 +68,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
   app.use('/mediapipe/hands', express.static(path.resolve(__dirname, 'public/mediapipe/hands')));
 
   app.get('/api/health', (_req, res) => {
@@ -127,7 +127,7 @@ async function startServer() {
       console.error('[POST /api/analyze] Error:', message);
 
       if (message.includes('API_KEY') || message.includes('PERMISSION_DENIED') || message.includes('403')) {
-        res.status(503).json({
+        res.status(500).json({
           error:
             'Gemini API authentication failed on the server. Please verify your GEMINI_API_KEY in Settings > Secrets.',
         });
@@ -141,15 +141,15 @@ async function startServer() {
         return;
       }
       if (message.includes('NOT_FOUND') || message.includes('404')) {
-        res.status(502).json({
+        res.status(500).json({
           error: 'The configured Gemini vision model could not be reached. Please try again.',
         });
         return;
       }
       if (message.includes('UNAVAILABLE') || message.includes('503')) {
-        res.status(503).json({
+        res.status(429).json({
           error:
-            'The Gemini vision service is experiencing temporary high demand. Please retry in a few seconds.',
+            'The Gemini vision service is experiencing temporary high demand. Please tap Retry Analysis in a few seconds.',
         });
         return;
       }
@@ -217,7 +217,7 @@ async function startServer() {
         return;
       }
       if (message.includes('UNAVAILABLE') || message.includes('503')) {
-        res.status(503).json({
+        res.status(429).json({
           error: 'Gemini vision service is temporarily busy. Retrying on next scan.',
         });
         return;
@@ -228,6 +228,43 @@ async function startServer() {
       });
     }
   });
+
+  // Guarantee unmatched /api/* routes return JSON instead of falling through to index.html (<!doctype html>)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Guarantee Express middleware errors (e.g. PayloadTooLargeError or invalid JSON) return JSON instead of HTML
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (!req.path.startsWith('/api')) {
+        next(err);
+        return;
+      }
+      const errObj = err as { type?: string; status?: number; message?: string } | null;
+      if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+        res.status(413).json({
+          error: 'Image payload is too large. Please capture or upload a smaller JPG/PNG photo.',
+        });
+        return;
+      }
+      if (errObj?.type === 'entity.parse.failed' || errObj?.status === 400) {
+        res.status(400).json({
+          error: 'Invalid JSON request payload.',
+        });
+        return;
+      }
+      console.error('[API Middleware Error]:', err);
+      res.status(500).json({
+        error: 'An unexpected server error occurred while processing the inspection request.',
+      });
+    }
+  );
 
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
